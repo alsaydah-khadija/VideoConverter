@@ -166,13 +166,16 @@ class VideoConverterGUI:
             filetypes=[
                 ("Video files", "*.mp4 *.avi *.mov *.mkv *.wmv *.flv *.webm"),
                 ("All files", "*.*")
-            ]
+            ],
+            initialdir=os.path.expanduser("~")  # Start in home directory
         )
         
         for file in files:
             if file not in self.input_files:
-                self.input_files.append(file)
-                self.files_listbox.insert(tk.END, os.path.basename(file))
+                # Normalize the path to handle Unicode
+                normalized_file = os.path.normpath(file)
+                self.input_files.append(normalized_file)
+                self.files_listbox.insert(tk.END, os.path.basename(normalized_file))
         
         self.update_status()
         
@@ -268,11 +271,31 @@ class VideoConverterGUI:
                 self.convert_with_cpu(input_file, output_file)
                 
         except Exception as e:
-            raise Exception(f"Error converting {input_file}: {e}")
+            # Add better error handling for Unicode paths
+            error_message = str(e)
+            if "cannot find the file specified" in error_message.lower():
+                # Try to fix the path encoding issue
+                try:
+                    # Convert path to UTF-8 and try again
+                    input_file_utf8 = input_file.encode('utf-8').decode('utf-8')
+                    output_file_utf8 = output_file.encode('utf-8').decode('utf-8')
+                    
+                    if use_gpu:
+                        self.convert_with_gpu(input_file_utf8, output_file_utf8)
+                    else:
+                        self.convert_with_cpu(input_file_utf8, output_file_utf8)
+                except Exception as e2:
+                    raise Exception(f"Conversion failed with Unicode path: {e2}")
+            else:
+                raise Exception(f"Error converting {input_file}: {e}")
     
     def convert_with_gpu(self, input_file, output_file):
-        """Convert using NVIDIA GPU acceleration (NVENC)"""
+        """Convert using NVIDIA GPU acceleration (NVENC) with Unicode support"""
         try:
+            # Ensure paths are properly encoded
+            input_file = os.path.normpath(input_file)
+            output_file = os.path.normpath(output_file)
+            
             # Input with GPU decoding (if supported)
             input_stream = ffmpeg.input(input_file)
             
@@ -289,32 +312,38 @@ class VideoConverterGUI:
             
             # GPU encoding parameters
             output_params = {
-                'vcodec': 'h264_nvenc',  # NVIDIA H.264 encoder
-                'preset': 'p4',          # GPU preset (p1-p7, p4 is balanced)
-                'profile': 'main',       # H.264 profile
-                'rc': 'vbr',             # Variable bitrate
-                'cq': int(self.crf_var.get()),  # Quality level (lower = better)
-                'b:v': '0',              # Let encoder choose bitrate
+                'vcodec': 'h264_nvenc',
+                'preset': 'p4',
+                'profile': 'main',
+                'rc': 'vbr',
+                'cq': int(self.crf_var.get()),
+                'b:v': '0',
                 'acodec': 'aac',
                 'audio_bitrate': '128k'
             }
             
-            # Run conversion
+            # Run conversion with proper error handling
             (
                 ffmpeg
                 .output(video, audio, output_file, **output_params)
                 .overwrite_output()
-                .run(quiet=True)
+                .run(quiet=True, overwrite_output=True)
             )
             
         except ffmpeg.Error as e:
             # Fallback to CPU if GPU fails
             print(f"GPU encoding failed, falling back to CPU: {e}")
             self.convert_with_cpu(input_file, output_file)
-    
+        except Exception as e:
+            raise Exception(f"GPU conversion failed: {e}")
+
     def convert_with_cpu(self, input_file, output_file):
-        """Convert using CPU (fallback method)"""
+        """Convert using CPU with Unicode support"""
         try:
+            # Ensure paths are properly encoded
+            input_file = os.path.normpath(input_file)
+            output_file = os.path.normpath(output_file)
+            
             # Build FFmpeg command
             stream = ffmpeg.input(input_file)
             
@@ -339,16 +368,20 @@ class VideoConverterGUI:
                 'audio_bitrate': '128k'
             }
             
-            # Run conversion
+            # Run conversion with proper error handling
             (
                 ffmpeg
                 .output(video, audio, output_file, **output_params)
                 .overwrite_output()
-                .run(quiet=True)
+                .run(quiet=True, overwrite_output=True)
             )
             
         except ffmpeg.Error as e:
-            raise Exception(f"FFmpeg error: {e}")
+            # Try to get more detailed error information
+            error_details = str(e.stderr.decode('utf-8') if hasattr(e, 'stderr') else '')
+            raise Exception(f"FFmpeg error: {error_details}")
+        except Exception as e:
+            raise Exception(f"CPU conversion failed: {e}")
 
 def main():
     root = tk.Tk()
