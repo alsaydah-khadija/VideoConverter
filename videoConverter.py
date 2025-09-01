@@ -1,9 +1,8 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-import ffmpeg
 import os
 import threading
-from pathlib import Path
+import subprocess
 
 class VideoConverterGUI:
     def __init__(self, root):
@@ -167,15 +166,18 @@ class VideoConverterGUI:
                 ("Video files", "*.mp4 *.avi *.mov *.mkv *.wmv *.flv *.webm"),
                 ("All files", "*.*")
             ],
-            initialdir=os.path.expanduser("~")  # Start in home directory
+            initialdir=os.path.expanduser("~")
         )
         
         for file in files:
             if file not in self.input_files:
-                # Normalize the path to handle Unicode
+                # Normalize path and check if file exists
                 normalized_file = os.path.normpath(file)
-                self.input_files.append(normalized_file)
-                self.files_listbox.insert(tk.END, os.path.basename(normalized_file))
+                if os.path.exists(normalized_file):
+                    self.input_files.append(normalized_file)
+                    self.files_listbox.insert(tk.END, os.path.basename(normalized_file))
+                else:
+                    messagebox.showwarning("Warning", f"File not found: {normalized_file}")
         
         self.update_status()
         
@@ -260,6 +262,15 @@ class VideoConverterGUI:
             
     def convert_single_video(self, input_file, output_file):
         try:
+            # Check if file actually exists before attempting conversion
+            if not os.path.exists(input_file):
+                raise FileNotFoundError(f"Input file not found: {input_file}")
+                
+            # Check if output directory exists and create it if needed
+            output_dir = os.path.dirname(output_file)
+            if not os.path.exists(output_dir):
+                os.makedirs(output_dir)
+                
             # Check if GPU acceleration is selected
             use_gpu = self.hw_accel_var.get() == "gpu"
             
@@ -271,117 +282,66 @@ class VideoConverterGUI:
                 self.convert_with_cpu(input_file, output_file)
                 
         except Exception as e:
-            # Add better error handling for Unicode paths
-            error_message = str(e)
-            if "cannot find the file specified" in error_message.lower():
-                # Try to fix the path encoding issue
-                try:
-                    # Convert path to UTF-8 and try again
-                    input_file_utf8 = input_file.encode('utf-8').decode('utf-8')
-                    output_file_utf8 = output_file.encode('utf-8').decode('utf-8')
-                    
-                    if use_gpu:
-                        self.convert_with_gpu(input_file_utf8, output_file_utf8)
-                    else:
-                        self.convert_with_cpu(input_file_utf8, output_file_utf8)
-                except Exception as e2:
-                    raise Exception(f"Conversion failed with Unicode path: {e2}")
-            else:
-                raise Exception(f"Error converting {input_file}: {e}")
-    
+            raise Exception(f"Error converting {input_file}: {str(e)}")
+
     def convert_with_gpu(self, input_file, output_file):
-        """Convert using NVIDIA GPU acceleration (NVENC) with Unicode support"""
+        """Convert using NVIDIA GPU acceleration (NVENC)"""
         try:
-            # Ensure paths are properly encoded
-            input_file = os.path.normpath(input_file)
-            output_file = os.path.normpath(output_file)
+            # Normalize paths for Windows
+            input_path = os.path.normpath(input_file)
+            output_path = os.path.normpath(output_file)
             
-            # Input with GPU decoding (if supported)
-            input_stream = ffmpeg.input(input_file)
+            # Ensure paths are absolute
+            input_path = os.path.abspath(input_path)
+            output_path = os.path.abspath(output_path)
             
-            # Video and audio streams
-            video = input_stream.video
-            audio = input_stream.audio
+            # Build FFmpeg command using shell=True for better Windows compatibility
+            cmd = f'ffmpeg -i "{input_path}" -c:v h264_nvenc -preset p4 -cq {self.crf_var.get()} -c:a aac -b:a 128k -y "{output_path}"'
             
-            # Apply filters if needed
-            if self.resolution_var.get() != "Keep Original":
-                video = video.filter('scale', self.resolution_var.get())
+            # Run FFmpeg command with shell=True for better path handling on Windows
+            result = subprocess.run(cmd, 
+                                capture_output=True, 
+                                text=True, 
+                                shell=True,  # Important for Windows path handling
+                                encoding='utf-8',
+                                errors='replace')
+            
+            if result.returncode != 0:
+                print(f"GPU encoding failed: {result.stderr}")
+                self.convert_with_cpu(input_file, output_file)
                 
-            if self.fps_var.get() != "Keep Original":
-                video = video.filter('fps', fps=int(self.fps_var.get()))
-            
-            # GPU encoding parameters
-            output_params = {
-                'vcodec': 'h264_nvenc',
-                'preset': 'p4',
-                'profile': 'main',
-                'rc': 'vbr',
-                'cq': int(self.crf_var.get()),
-                'b:v': '0',
-                'acodec': 'aac',
-                'audio_bitrate': '128k'
-            }
-            
-            # Run conversion with proper error handling
-            (
-                ffmpeg
-                .output(video, audio, output_file, **output_params)
-                .overwrite_output()
-                .run(quiet=True, overwrite_output=True)
-            )
-            
-        except ffmpeg.Error as e:
+        except Exception as e:
             # Fallback to CPU if GPU fails
             print(f"GPU encoding failed, falling back to CPU: {e}")
             self.convert_with_cpu(input_file, output_file)
-        except Exception as e:
-            raise Exception(f"GPU conversion failed: {e}")
 
     def convert_with_cpu(self, input_file, output_file):
-        """Convert using CPU with Unicode support"""
+        """Convert using CPU"""
         try:
-            # Ensure paths are properly encoded
-            input_file = os.path.normpath(input_file)
-            output_file = os.path.normpath(output_file)
+            # Normalize paths for Windows
+            input_path = os.path.normpath(input_file)
+            output_path = os.path.normpath(output_file)
             
-            # Build FFmpeg command
-            stream = ffmpeg.input(input_file)
+            # Ensure paths are absolute
+            input_path = os.path.abspath(input_path)
+            output_path = os.path.abspath(output_path)
             
-            # Video filters
-            video = stream.video
-            audio = stream.audio
+            # Build FFmpeg command using shell=True for better Windows compatibility
+            cmd = f'ffmpeg -i "{input_path}" -c:v libx264 -crf {self.crf_var.get()} -preset {self.preset_var.get()} -c:a aac -b:a 128k -y "{output_path}"'
             
-            # Apply resolution filter if specified
-            if self.resolution_var.get() != "Keep Original":
-                video = video.filter('scale', self.resolution_var.get())
+            # Run FFmpeg command with shell=True for better path handling on Windows
+            result = subprocess.run(cmd, 
+                                capture_output=True, 
+                                text=True, 
+                                shell=True,  # Important for Windows path handling
+                                encoding='utf-8',
+                                errors='replace')
+            
+            if result.returncode != 0:
+                raise Exception(f"FFmpeg error: {result.stderr}")
                 
-            # Apply FPS filter if specified
-            if self.fps_var.get() != "Keep Original":
-                video = video.filter('fps', fps=int(self.fps_var.get()))
-            
-            # Output parameters
-            output_params = {
-                'vcodec': 'libx264',
-                'crf': int(self.crf_var.get()),
-                'preset': self.preset_var.get(),
-                'acodec': 'aac',
-                'audio_bitrate': '128k'
-            }
-            
-            # Run conversion with proper error handling
-            (
-                ffmpeg
-                .output(video, audio, output_file, **output_params)
-                .overwrite_output()
-                .run(quiet=True, overwrite_output=True)
-            )
-            
-        except ffmpeg.Error as e:
-            # Try to get more detailed error information
-            error_details = str(e.stderr.decode('utf-8') if hasattr(e, 'stderr') else '')
-            raise Exception(f"FFmpeg error: {error_details}")
         except Exception as e:
-            raise Exception(f"CPU conversion failed: {e}")
+            raise Exception(f"CPU conversion failed: {str(e)}")
 
 def main():
     root = tk.Tk()
